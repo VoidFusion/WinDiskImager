@@ -2,6 +2,7 @@
 // Copyright (C) 2026 WinDiskImager contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import CryptoKit
 import Foundation
 import Testing
 @testable import WinDiskImagerCore
@@ -89,6 +90,52 @@ import Testing
     @Test func rejectsGPT() {
         #expect(throws: (any Error).self) {
             try LegacyBoot.mergedBootSector(existing: mbr(type: 0xEE, start: 1), bootCode: Data(count: 2048))
+        }
+    }
+
+    // MARK: Pinned downloads
+
+    func withCache(_ body: (URL) async throws -> Void) async throws {
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("wdi-grub4dos-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        try await body(cache)
+    }
+
+    let good = Data("good".utf8)
+    var pins: [String: String] {
+        let hash = SHA256.hash(data: good).map { String(format: "%02x", $0) }.joined()
+        return Dictionary(uniqueKeysWithValues: LegacyBoot.fileNames.map { ($0, hash) })
+    }
+
+    @Test func everyFileIsPinned() {
+        #expect(Set(LegacyBoot.pinnedSHA256.keys) == Set(LegacyBoot.fileNames))
+        #expect(!LegacyBoot.downloadBase.path.contains("latest"))
+    }
+
+    @Test func rejectsTamperedDownloadWithoutCachingIt() async throws {
+        try await withCache { cache in
+            await #expect(throws: (any Error).self) {
+                _ = try await LegacyBoot.prepareFiles(cache: cache, pinned: pins) { url in
+                    url.lastPathComponent == "menu.lst" ? Data("evil".utf8) : good
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath: cache.path))
+        }
+    }
+
+    @Test func replacesTamperedCacheAndReusesGoodCache() async throws {
+        try await withCache { cache in
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            for name in LegacyBoot.fileNames {
+                try Data("evil".utf8).write(to: cache.appendingPathComponent(name))
+            }
+            _ = try await LegacyBoot.prepareFiles(cache: cache, pinned: pins) { _ in good }
+            for name in LegacyBoot.fileNames {
+                #expect(try Data(contentsOf: cache.appendingPathComponent(name)) == good)
+            }
+            _ = try await LegacyBoot.prepareFiles(cache: cache, pinned: pins) { _ in
+                throw WDIError.message("a valid cache must not be downloaded again")
+            }
         }
     }
 }

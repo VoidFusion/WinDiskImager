@@ -34,7 +34,8 @@ public final class MediaWriter: @unchecked Sendable {
             let plan = try makePlan(info: info, disk: disk, options: options)
             return MediaWriter(source: source, info: info, disk: disk, options: options, plan: plan,
                                mbrInstaller: mbrInstaller ?? { device, file in
-                                   try LegacyBoot.installMBR(device: device, mbrFile: file)
+                                   try LegacyBoot.installMBR(device: device, mbrFile: file,
+                                                             requirePinned: options.grub4dosDirectory == nil)
                                })
         } catch {
             source.detach()
@@ -190,10 +191,12 @@ public final class MediaWriter: @unchecked Sendable {
         // 7. Legacy BIOS.
         if let grub4dos {
             progress.stage(.legacyBoot)
+            let pinned = options.grub4dosDirectory == nil ? LegacyBoot.pinnedSHA256 : nil
             for name in ["grldr", "menu.lst"] {
+                let data = try LegacyBoot.load(name, from: grub4dos, pinned: pinned)
                 let target = volume.appendingPathComponent(name)
                 try? FileManager.default.removeItem(at: target)
-                try FileManager.default.copyItem(at: grub4dos.appendingPathComponent(name), to: target)
+                try data.write(to: target)
             }
             sync()
             try DiskService.unmountDisk(disk.identifier)
