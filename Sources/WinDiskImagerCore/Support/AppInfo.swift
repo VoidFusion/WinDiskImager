@@ -7,7 +7,7 @@ import Foundation
 
 public enum AppInfo {
     public static let name = "WinDiskImager"
-    public static let version = "0.2.0"
+    public static let version = "0.3.0"
     public static let bundleIdentifier = "org.windiskimager.WinDiskImager"
 
     public static let copyright = """
