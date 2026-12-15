@@ -3,6 +3,7 @@
 // Based on WinDiskWriter, Copyright (C) 2023 TechUnRestricted
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import CryptoKit
 import Foundation
 
 /// Legacy BIOS boot support using grub4dos (GPLv2+), which chain-loads the Windows `bootmgr`
@@ -11,33 +12,70 @@ import Foundation
 public enum LegacyBoot {
     public static let fileNames = ["grldr", "grldr.mbr", "menu.lst"]
 
-    /// Prebuilt grub4dos files published for WinDiskWriter (same component WinDiskWriter downloads).
-    public static let defaultDownloadBase = URL(string: "https://github.com/TechUnRestricted/wdw-component-grub4dos/releases/latest/download/")!
+    /// Prebuilt grub4dos 0.4.6a (2023-10-14) files published for WinDiskWriter. Pinned to one release:
+    /// to update, change this URL and `pinnedSHA256` together.
+    static let downloadBase = URL(string: "https://github.com/TechUnRestricted/wdw-component-grub4dos/releases/download/1.0-wdw-component-0.4.6a/")!
+
+    /// SHA-256 of each file in that release. Release assets can be replaced by the repository owner,
+    /// so the tag alone does not guarantee the contents.
+    public static let pinnedSHA256 = [
+        "grldr": "388581041354b74f315a0014c1b7488e59eeb5085b27692060dd1972663ba801",
+        "grldr.mbr": "a2a8769371eb57c5e79b3cea4a911275af4743f10f420ed6d26e4eec5c865059",
+        "menu.lst": "46956f8851b1fa10d7d2d58a376418b1e34c70be762ba731f1c290ccbfd2234e",
+    ]
 
     public static var cacheDirectory: URL {
         AppInfo.supportDirectory.appendingPathComponent("grub4dos", isDirectory: true)
     }
 
     /// Returns a directory containing grldr, grldr.mbr and menu.lst, downloading them into the cache if needed.
-    public static func prepareFiles(customDirectory: URL? = nil,
-                                    downloadBase: URL = defaultDownloadBase) async throws -> URL {
+    /// Cached and downloaded files must match `pinned`; files in `customDirectory` are the user's own choice.
+    static func prepareFiles(customDirectory: URL? = nil,
+                             cache: URL = cacheDirectory,
+                             pinned: [String: String] = pinnedSHA256,
+                             fetch: (URL) async throws -> Data = download) async throws -> URL {
         if let customDirectory {
             try validate(directory: customDirectory)
             return customDirectory
         }
-        let directory = cacheDirectory
-        if (try? validate(directory: directory)) != nil { return directory }
+        if (try? fileNames.forEach { _ = try load($0, from: cache, pinned: pinned) }) != nil { return cache }
 
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Verify everything before any of it reaches the cache.
+        var files: [(name: String, data: Data)] = []
         for name in fileNames {
-            let (data, response) = try await URLSession.shared.data(from: downloadBase.appendingPathComponent(name))
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty else {
-                throw WDIError.message("Could not download grub4dos file '\(name)'.")
-            }
-            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+            let data = try await fetch(downloadBase.appendingPathComponent(name))
+            try verify(data, name: name, pinned: pinned)
+            files.append((name, data))
         }
-        try validate(directory: directory)
-        return directory
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        for file in files {
+            try file.data.write(to: cache.appendingPathComponent(file.name), options: .atomic)
+        }
+        return cache
+    }
+
+    static func download(_ url: URL) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty else {
+            throw WDIError.message("Could not download grub4dos file '\(url.lastPathComponent)'.")
+        }
+        return data
+    }
+
+    /// Reads a grub4dos file and checks it against `pinned`. Pass nil only for user-supplied files.
+    /// Callers must use the returned data, not re-read the file, which could have changed since.
+    static func load(_ name: String, from directory: URL, pinned: [String: String]?) throws -> Data {
+        let data = try Data(contentsOf: directory.appendingPathComponent(name))
+        if let pinned { try verify(data, name: name, pinned: pinned) }
+        return data
+    }
+
+    static func verify(_ data: Data, name: String, pinned: [String: String] = pinnedSHA256) throws {
+        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard let expected = pinned[name], actual == expected else {
+            throw WDIError.message("grub4dos file '\(name)' failed its SHA-256 check and was not used "
+                                   + "(expected \(pinned[name] ?? "none"), got \(actual)).")
+        }
     }
 
     static func validate(directory: URL) throws {
@@ -54,9 +92,13 @@ public enum LegacyBoot {
 
     /// Writes grub4dos MBR code onto `device` (e.g. "/dev/disk4"), keeping the partition table,
     /// and marks partition 1 active. The disk must be MBR-partitioned and unmounted. Requires root.
-    public static func installMBR(device: String, mbrFile: URL) throws {
+    ///
+    /// `mbrFile` normally sits in a user-writable cache, so it is verified here, on the bytes that get written.
+    /// Pass `requirePinned: false` only for a file the user supplied.
+    public static func installMBR(device: String, mbrFile: URL, requirePinned: Bool = true) throws {
         guard AppInfo.isRoot else { throw WDIError.requiresRoot("Writing the legacy BIOS boot sector") }
         let code = try Data(contentsOf: mbrFile)
+        if requirePinned { try verify(code, name: "grldr.mbr") }
         guard code.count >= 1024 else { throw WDIError.message("grldr.mbr is too small.") }
 
         guard let handle = FileHandle(forUpdatingAtPath: device) else {

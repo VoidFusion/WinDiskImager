@@ -117,7 +117,8 @@ later. You can check with `inspect` whether it's available.
 ## Legacy BIOS
 
 When you turn this option on, WinDiskImager downloads `grldr`, `grldr.mbr` and `menu.lst` once. It uses the same
-grub4dos component release that WinDiskWriter uses. You can also pass `--grub4dos-dir` with your own copies.
+grub4dos component release that WinDiskWriter uses. The release is pinned and every file
+must match a SHA-256 hash built into the app, or it isn't used. If you would like to bring your own you can pass `--grub4dos-dir` this will not be checked against the hash so do so at your own risk.
 The files are cached in `~/Library/Application Support/WinDiskImager/grub4dos`.
 
 The grub4dos boot code goes into the MBR. The partition table and disk signature are kept, and partition 1 is
